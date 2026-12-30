@@ -23,4 +23,4 @@ encrypted and versioned private S3 bucket, IAM role and instance profile.
 OIDC (no stored AWS keys), no SSH, IMDSv2, encrypted volume and buckets, state kept out of Git.
 
 ## Application URL
-_Add after deployment._
+http://35.154.54.41/
