@@ -1,0 +1,120 @@
+name: Terraform
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # needed for OIDC login to AWS
+
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+  TF_VERSION: "1.17.2"
+  TF_IN_AUTOMATION: "true"
+
+defaults:
+  run:
+    working-directory: terraform
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_ami_id: ${{ vars.AMI_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Terraform Format
+        run: terraform fmt -check -recursive -diff
+
+      - name: Terraform Init
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: |
+          terraform plan -input=false -out=tfplan
+          terraform show -no-color tfplan > plan.txt
+
+      - name: Upload Plan Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tfplan
+          path: |
+            terraform/tfplan
+            terraform/plan.txt
+            terraform/.terraform.lock.hcl
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 5
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: production # pauses here for manual approval
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download Plan Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: tfplan
+          path: terraform
+
+      - name: Terraform Init
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Terraform Apply (approved plan)
+        run: terraform apply -input=false tfplan
+
+      - name: Terraform Outputs
+        run: terraform output
+
+      - name: Infrastructure Validation
+        run: |
+          set -euo pipefail
+          ID=$(terraform output -raw ec2_instance_id)
+          BUCKET=$(terraform output -raw s3_bucket_name)
+          URL=$(terraform output -raw application_url)
+
+          aws ec2 wait instance-status-ok --instance-ids "$ID"
+          aws ec2 describe-addresses --filters "Name=instance-id,Values=$ID" --output table
+          aws ec2 describe-security-groups --group-ids "$(terraform output -raw security_group_id)" --output table
+          aws iam get-role --role-name "$(terraform output -raw iam_role_name)" --query Role.Arn
+          aws s3api get-bucket-versioning --bucket "$BUCKET"
+          aws s3api get-bucket-encryption --bucket "$BUCKET"
+          aws s3api get-public-access-block --bucket "$BUCKET"
+
+          curl --fail --retry 20 --retry-delay 15 --retry-all-errors --max-time 10 "$URL"
+          echo "Application is live at $URL"

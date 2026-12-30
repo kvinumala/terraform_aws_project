@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euxo pipefail
+
+# Retry in case networking is not ready yet
+for i in 1 2 3 4 5; do
+  dnf install -y nginx && break
+  sleep 15
+done
+
+cat > /usr/share/nginx/html/index.html <<'HTML'
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>GUVI Project-03</title></head>
+<body style="font-family:sans-serif;text-align:center;margin-top:15%">
+  <h1>Deployed with Terraform and GitHub Actions</h1>
+  <p>Project-03 | Environment: ${environment}</p>
+</body>
+</html>
+HTML
+
+systemctl enable --now nginx
